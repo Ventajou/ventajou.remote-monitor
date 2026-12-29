@@ -41,6 +41,7 @@ BarWidget {
   property string confirmingRemoveId: ""
 
   property string newOs: "linux"
+  property bool addExpanded: false
   property bool adding: false
   property string addErrorKey: ""
   property string addErrorTarget: ""
@@ -327,7 +328,10 @@ BarWidget {
   }
 
   function rowHeightFor(machine) {
-    return Style.space(30) + panelMetricKeys(machine).length * Style.space(42) + Style.space(12)
+    // Header row + SSH line + padding (~64), then 40px metric rows with
+    // 4px column spacing (~44 each). Undersizing this truncates the last
+    // metric, so keep the allowance generous.
+    return Style.space(64) + panelMetricKeys(machine).length * Style.space(44)
   }
 
   function listHeight() {
@@ -443,10 +447,19 @@ BarWidget {
     })
   }
 
+  function cancelAdd() {
+    root.addExpanded = false
+    root.addErrorKey = ""
+    root.addErrorTarget = ""
+    nameField.text = ""
+    sshField.text = ""
+  }
+
   function finishAdd(cfg, values) {
     var next = root.machines.concat([cfg])
     root.machines = next
     root.persistMachines(next)
+    root.addExpanded = false
     nameField.text = ""
     sshField.text = ""
     var now = Date.now()
@@ -468,9 +481,9 @@ BarWidget {
   function seedDemo() {
     var now = Date.now()
     root.machines = [
-      { id: "demo-1", name: "Big Brain", ssh: "andre@big-brain.home.ventajou.com", os: "linux" },
-      { id: "demo-2", name: "MacBook", ssh: "andre@macbook.home.ventajou.com", os: "mac" },
-      { id: "demo-3", name: "Raspberry Pi", ssh: "pi@raspberrypi.home.ventajou.com", os: "linux" }
+      { id: "demo-1", name: "Workstation", ssh: "user@workstation.example.com", os: "linux" },
+      { id: "demo-2", name: "Laptop", ssh: "user@laptop.example.com", os: "mac" },
+      { id: "demo-3", name: "Raspberry Pi", ssh: "user@raspberrypi.example.com", os: "linux" }
     ]
     root.setState("demo-1", { online: true, cpu: 34, mem: 52, disk: 61, temp: 63, hasTemp: true, lastOk: now, nextPollAt: now + 30000 })
     root.setState("demo-2", { online: true, cpu: 12, mem: 38, disk: 44, temp: null, hasTemp: false, lastOk: now, nextPollAt: now + 30000 })
@@ -551,9 +564,9 @@ BarWidget {
           Repeater {
             model: root.barMetricDefs(modelData)
 
-            Column {
+            Row {
               required property var modelData
-              spacing: Style.space(1)
+              spacing: Style.space(3)
               anchors.verticalCenter: parent.verticalCenter
 
               Text {
@@ -563,13 +576,14 @@ BarWidget {
                 font.family: button.fontFamily
                 font.pixelSize: button.fontSize
                 horizontalAlignment: Text.AlignHCenter
-                width: Style.space(10)
+                anchors.verticalCenter: parent.verticalCenter
               }
 
               Rectangle {
                 width: Style.space(5)
                 height: Style.space(14)
                 radius: 2
+                anchors.verticalCenter: parent.verticalCenter
                 color: Qt.rgba(button.foreground.r, button.foreground.g, button.foreground.b, 0.18)
                 Rectangle {
                   anchors.left: parent.left
@@ -596,7 +610,7 @@ BarWidget {
     owner: root
     open: root.popupOpen
     contentWidth: popup.fittedContentWidth(Style.space(560))
-    contentHeight: popup.fittedContentHeight(popupContent.implicitHeight, Style.space(720))
+    contentHeight: popup.fittedContentHeight(popupContent.implicitHeight, Style.space(860))
 
     Column {
       id: popupContent
@@ -673,6 +687,13 @@ BarWidget {
           height: root.rowHeightFor(modelData)
           opacity: root.draggingIndex === index ? 0.55 : 1.0
 
+          property real dragStartY: 0
+
+          function dragTargetFor(y) {
+            var target = index + Math.round((y - dragStartY) / root.rowHeightFor(modelData))
+            return Math.max(0, Math.min(root.machines.length - 1, target))
+          }
+
           Rectangle {
             anchors.fill: parent
             radius: Style.cornerRadius
@@ -690,25 +711,26 @@ BarWidget {
             color: Commons.Color.accent
           }
 
+          // The whole row drags, not just a grip: the remove Button is a
+          // later sibling, so it still receives its own presses.
           MouseArea {
-            id: dragHandle
-            property real dragStartY: 0
-            width: Style.space(18)
-            height: parent.height
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
             cursorShape: Qt.OpenHandCursor
             onPressed: function (mouse) {
               root.draggingIndex = index
               root.dragOverIndex = index
-              dragStartY = mouse.y
+              machineDelegate.dragStartY = mouse.y
             }
             onPositionChanged: function (mouse) {
-              if (root.draggingIndex !== index) return
-              var target = index + Math.round((mouse.y - dragStartY) / root.rowHeightFor(modelData))
-              root.dragOverIndex = Math.max(0, Math.min(root.machines.length - 1, target))
+              if (root.draggingIndex === index)
+                root.dragOverIndex = machineDelegate.dragTargetFor(mouse.y)
             }
             onReleased: function (mouse) {
-              if (root.draggingIndex === index && root.dragOverIndex !== index)
-                root.moveMachine(index, root.dragOverIndex)
+              if (root.draggingIndex === index) {
+                var target = machineDelegate.dragTargetFor(mouse.y)
+                if (target !== index) root.moveMachine(index, target)
+              }
               root.draggingIndex = -1
               root.dragOverIndex = -1
             }
@@ -727,8 +749,8 @@ BarWidget {
           }
 
           Column {
-            anchors.left: dragHandle.right
-            anchors.leftMargin: Style.space(6)
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(22)
             anchors.right: parent.right
             anchors.rightMargin: Style.space(4)
             anchors.top: parent.top
@@ -830,8 +852,11 @@ BarWidget {
                   anchors.verticalCenter: parent.verticalCenter
                 }
 
+                // Icon 18 + label 58 + value 52 + 3 gaps of 8 = 152; the
+                // chart column must subtract exactly that or it overlaps
+                // the value text on the right.
                 Column {
-                  width: metricRow.width - Style.space(132)
+                  width: metricRow.width - Style.space(152)
                   spacing: Style.space(3)
                   anchors.verticalCenter: parent.verticalCenter
 
@@ -867,54 +892,47 @@ BarWidget {
                     onHeightChanged: requestPaint()
                     Component.onCompleted: requestPaint()
 
+                    // Draw one unbroken run of points: translucent fill
+                    // under the polyline, then the line itself.
+                    function drawRun(ctx, run) {
+                      if (run.length < 2) return
+                      function px(i) { return (i / Math.max(1, points.length - 1)) * (width - 4) + 2 }
+                      function py(v) { return height - 2 - (Model.clampPercent(v) / 100) * (height - 4) }
+                      ctx.beginPath()
+                      for (var s = 0; s < run.length; s++) {
+                        if (s === 0) ctx.moveTo(px(run[s].i), py(run[s].v))
+                        else ctx.lineTo(px(run[s].i), py(run[s].v))
+                      }
+                      ctx.lineTo(px(run[run.length - 1].i), height)
+                      ctx.lineTo(px(run[0].i), height)
+                      ctx.closePath()
+                      ctx.fillStyle = Qt.rgba(metricColor.r, metricColor.g, metricColor.b, 0.15)
+                      ctx.fill()
+                      ctx.beginPath()
+                      for (var t = 0; t < run.length; t++) {
+                        if (t === 0) ctx.moveTo(px(run[t].i), py(run[t].v))
+                        else ctx.lineTo(px(run[t].i), py(run[t].v))
+                      }
+                      ctx.strokeStyle = metricColor
+                      ctx.lineWidth = 1.5
+                      ctx.lineJoin = "round"
+                      ctx.lineCap = "round"
+                      ctx.stroke()
+                    }
+
                     onPaint: {
                       var ctx = getContext("2d")
                       ctx.clearRect(0, 0, width, height)
                       if (!points || points.length < 2) return
-                      var maxV = 100
-                      function yFor(v) { return height - 2 - (Model.clampPercent(v) / maxV) * (height - 4) }
-                      function xFor(i) { return points.length > 1 ? (i / (points.length - 1)) * (width - 4) + 2 : width / 2 }
-                      // Fill under each unbroken segment.
-                      var segment = []
-                      function drawSegment(seg, fill) {
-                        if (seg.length < 2) return
-                        ctx.beginPath()
-                        for (var s = 0; s < seg.length; s++) {
-                          var x = xFor(seg[s].i), y = yFor(seg[s].v)
-                          if (s === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
-                        }
-                        if (fill) {
-                          ctx.lineTo(xFor(seg[seg.length - 1].i), height)
-                          ctx.lineTo(xFor(seg[0].i), height)
-                          ctx.closePath()
-                          ctx.fillStyle = Qt.rgba(metricColor.r, metricColor.g, metricColor.b, 0.15)
-                          ctx.fill()
-                        } else {
-                          ctx.strokeStyle = metricColor
-                          ctx.lineWidth = 1.5
-                          ctx.lineJoin = "round"
-                          ctx.stroke()
-                        }
-                      }
-                      for (var i = 0; i < points.length; i++) {
-                        var v = points[i][metricKey]
+                      var run = []
+                      for (var i = 0; i <= points.length; i++) {
+                        var v = i < points.length ? points[i][metricKey] : null
                         if (v === null || v === undefined) {
-                          if (segment.length) { drawSegment(segment, true); segment = [] }
+                          if (run.length) { drawRun(ctx, run); run = [] }
                         } else {
-                          segment.push({ i: i, v: v })
+                          run.push({ i: i, v: v })
                         }
                       }
-                      if (segment.length) drawSegment(segment, true)
-                      segment = []
-                      for (var j = 0; j < points.length; j++) {
-                        var v2 = points[j][metricKey]
-                        if (v2 === null || v2 === undefined) {
-                          if (segment.length) { drawSegment(segment, false); segment = [] }
-                        } else {
-                          segment.push({ i: j, v: v2 })
-                        }
-                      }
-                      if (segment.length) drawSegment(segment, false)
                     }
                   }
                 }
@@ -940,7 +958,20 @@ BarWidget {
         visible: root.machines.length > 0
       }
 
+      // Collapsed by default: a single button at the bottom expands the form.
+      Button {
+        visible: !root.addExpanded
+        iconText: Model.ICON_PLUS
+        text: strings.t("add.showButton")
+        foreground: Commons.Color.popups.text
+        onClicked: {
+          root.addExpanded = true
+          Qt.callLater(function () { nameField.forceActiveFocus() })
+        }
+      }
+
       Column {
+        visible: root.addExpanded
         width: parent.width
         spacing: Style.space(6)
 
@@ -967,26 +998,39 @@ BarWidget {
           width: parent.width
         }
 
+        Text {
+          textFormat: Text.PlainText
+          text: strings.t("add.os")
+          color: Commons.Color.popups.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        ButtonGroup {
+          value: root.newOs
+          foreground: Commons.Color.popups.text
+          focusable: false
+          options: [
+            { value: "linux", label: strings.t("add.linux") },
+            { value: "mac", label: strings.t("add.mac") }
+          ]
+          onChanged: function (value) { root.newOs = value }
+        }
+
         Row {
           spacing: Style.space(4)
 
           Button {
-            text: strings.t("add.linux")
-            foreground: Commons.Color.popups.text
-            selected: root.newOs === "linux"
-            onClicked: root.newOs = "linux"
-          }
-          Button {
-            text: strings.t("add.mac")
-            foreground: Commons.Color.popups.text
-            selected: root.newOs === "mac"
-            onClicked: root.newOs = "mac"
-          }
-          Button {
-            text: strings.t("add.add")
+            text: strings.t("add.save")
             foreground: Commons.Color.popups.text
             enabled: !root.adding
             onClicked: root.addMachine()
+          }
+          Button {
+            text: strings.t("add.cancel")
+            foreground: Commons.Color.popups.text
+            enabled: !root.adding
+            onClicked: root.cancelAdd()
           }
         }
 
