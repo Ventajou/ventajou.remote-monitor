@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "ventajou.remote-monitor",
+  "name": "Remote Monitor",
+  "version": "1.0.0",
+  "author": "Ventajou",
+  "description": "CPU, memory, disk and temperature of remote machines over SSH, in the bar and in a popup with history graphs",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Remote Monitor",
+    "description": "Remote CPU, memory, disk and temperature over SSH",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
