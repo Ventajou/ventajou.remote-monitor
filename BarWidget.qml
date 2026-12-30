@@ -337,16 +337,17 @@ BarWidget {
     })
   }
 
-  function rowHeightFor(machine) {
-    // Name header (~32) plus one block per metric: a label/value line and a
-    // full-width graph below it (~56 each). Undersizing this truncates the
-    // last metric, so keep the allowance generous.
-    return Style.space(32) + panelMetricKeys(machine).length * Style.space(56)
+  // Approximate card height, only used to size the scrollable list: the
+  // cards themselves size from their inner column's implicitHeight, so a
+  // small overshoot here just leaves breathing room, never an overlap.
+  function cardHeight(machine) {
+    return Style.space(60) + panelMetricKeys(machine).length * Style.space(58)
   }
 
   function listHeight() {
     var total = 0
-    for (var i = 0; i < root.machines.length; i++) total += rowHeightFor(root.machines[i])
+    for (var i = 0; i < root.sortedMachines.length; i++) total += cardHeight(root.sortedMachines[i])
+    if (root.sortedMachines.length > 1) total += Style.spacing.panelGap * (root.sortedMachines.length - 1)
     return Math.min(total, Style.space(520))
   }
 
@@ -686,20 +687,29 @@ BarWidget {
         model: root.sortedMachines
         clip: true
         visible: root.machines.length > 0
+        spacing: Style.spacing.panelGap
         ScrollBar.vertical: ScrollBar {}
 
-        delegate: Item {
-          id: machineDelegate
+        // One card per machine, the way the world clock panel does it:
+        // rounded, slightly lifted fill, sized by its own content.
+        delegate: Rectangle {
+          id: machineCard
           required property var modelData
           width: machineList.width
-          height: root.rowHeightFor(modelData)
+          implicitHeight: Style.space(24) + cardContent.implicitHeight
+          radius: Style.cornerRadius
+          HoverHandler { id: cardHover }
+          color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g,
+            Commons.Color.popups.text.b, cardHover.hovered ? 0.10 : 0.06)
 
           Column {
+            id: cardContent
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.rightMargin: Style.space(4)
-            anchors.topMargin: Style.space(2)
+            anchors.leftMargin: Style.spacing.rowPaddingX
+            anchors.rightMargin: Style.spacing.rowPaddingX
+            anchors.topMargin: Style.space(12)
             spacing: Style.space(6)
 
             // [name] ............ [x]  (anchors: name left, remove right)
@@ -780,8 +790,8 @@ BarWidget {
 
                   Text {
                     textFormat: Text.PlainText
-                    text: root.formatValue(modelData, root.stateFor(machineDelegate.modelData)[modelData])
-                    color: root.valueColor(modelData, root.stateFor(machineDelegate.modelData)[modelData])
+                    text: root.formatValue(modelData, root.stateFor(machineCard.modelData)[modelData])
+                    color: root.valueColor(modelData, root.stateFor(machineCard.modelData)[modelData])
                     font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
                     width: Style.space(52)
@@ -794,7 +804,7 @@ BarWidget {
                 // Full-width graph under the label/value line.
                 Canvas {
                   id: graph
-                  property var points: root.seriesFor(machineDelegate.modelData)
+                  property var points: root.seriesFor(machineCard.modelData)
                   property string metricKey: modelData
                   property color metricColor: Model.METRIC_COLORS[modelData]
                   width: parent.width
