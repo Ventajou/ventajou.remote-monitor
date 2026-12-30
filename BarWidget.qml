@@ -619,54 +619,52 @@ BarWidget {
       width: parent.width
       spacing: Style.space(10)
 
-      // One row: title on the left, then the range selector and refresh
-      // pushed to the right by an explicit flexible spacer.
-      Row {
-        id: headerRow
+      // One row: title anchored left, range selector + refresh anchored
+      // right. Anchors, not a spacer Item, so the right group always takes
+      // the whole leftover width.
+      Item {
         width: parent.width
-        spacing: Style.space(8)
+        height: Style.space(28)
 
         Text {
-          id: headerTitle
           textFormat: Text.PlainText
           text: strings.t("panel.title")
           color: Commons.Color.popups.text
           font.family: Style.font.family
           font.pixelSize: Style.font.subtitle
           font.bold: true
-          anchors.verticalCenter: parent.verticalCenter
-        }
-
-        Item {
-          width: Math.max(1, headerRow.width - headerTitle.implicitWidth
-            - rangeRow.implicitWidth - refreshBtn.implicitWidth - Style.space(24))
+          anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
         }
 
         Row {
-          id: rangeRow
-          spacing: Style.space(4)
+          anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(8)
 
-          Repeater {
-            model: Model.RANGES
-            delegate: Button {
-              required property string modelData
-              text: modelData
-              foreground: Commons.Color.popups.text
-              selected: root.historyRange === modelData
-              onClicked: root.setHistoryRange(modelData)
+          Row {
+            spacing: Style.space(4)
+            anchors.verticalCenter: parent.verticalCenter
+
+            Repeater {
+              model: Model.RANGES
+              delegate: Button {
+                required property string modelData
+                text: modelData
+                foreground: Commons.Color.popups.text
+                selected: root.historyRange === modelData
+                onClicked: root.setHistoryRange(modelData)
+              }
             }
           }
-        }
 
-        Button {
-          id: refreshBtn
-          iconText: Model.ICON_REFRESH
-          foreground: Commons.Color.popups.text
-          tooltipText: strings.t("panel.refresh")
-          anchors.verticalCenter: parent.verticalCenter
-          onClicked: root.refreshAll()
+          Button {
+            iconText: Model.ICON_REFRESH
+            foreground: Commons.Color.popups.text
+            tooltipText: strings.t("panel.refresh")
+            anchors.verticalCenter: parent.verticalCenter
+            onClicked: root.refreshAll()
+          }
         }
       }
 
@@ -704,14 +702,12 @@ BarWidget {
             anchors.topMargin: Style.space(2)
             spacing: Style.space(6)
 
-            // [name] ............ [x]
-            Row {
-              id: nameRow
+            // [name] ............ [x]  (anchors: name left, remove right)
+            Item {
               width: parent.width
-              spacing: Style.space(8)
+              height: Style.space(28)
 
               Text {
-                id: nameText
                 textFormat: Text.PlainText
                 text: modelData.name
                 color: Commons.Color.popups.text
@@ -719,20 +715,17 @@ BarWidget {
                 font.pixelSize: Style.font.body
                 font.bold: true
                 elide: Text.ElideRight
-                width: Math.min(implicitWidth, nameRow.width - Style.space(48))
-                anchors.verticalCenter: parent.verticalCenter
-              }
-
-              Item {
-                width: Math.max(1, nameRow.width - nameText.width - removeBtn.implicitWidth - Style.space(16))
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.rightMargin: Style.space(48)
                 anchors.verticalCenter: parent.verticalCenter
               }
 
               Button {
-                id: removeBtn
                 text: root.confirmingRemoveId === modelData.id ? strings.t("row.confirmRemove") : Model.ICON_CLOSE
                 foreground: root.confirmingRemoveId === modelData.id ? Commons.Color.urgent : Commons.Color.popups.text
                 tooltipText: strings.t("row.remove")
+                anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 onClicked: function () {
                   if (root.confirmingRemoveId === modelData.id) {
@@ -754,36 +747,35 @@ BarWidget {
                 width: parent.width
                 spacing: Style.space(4)
 
-                // [icon] [label] ............ [value]
-                Row {
-                  id: metricLabelRow
+                // [icon] [label] ............ [value]  (anchors: label left,
+                // value right, taking the whole leftover width)
+                Item {
                   width: parent.width
-                  spacing: Style.space(8)
+                  height: Style.space(20)
 
-                  Text {
-                    textFormat: Text.PlainText
-                    text: Model.METRIC_ICONS[modelData]
-                    color: Model.METRIC_COLORS[modelData]
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.body
-                    width: Style.space(18)
-                    horizontalAlignment: Text.AlignHCenter
+                  Row {
+                    anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
-                  }
+                    spacing: Style.space(8)
 
-                  Text {
-                    textFormat: Text.PlainText
-                    text: strings.t("metric." + modelData)
-                    color: Commons.Color.popups.text
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.bodySmall
-                    width: Style.space(58)
-                    anchors.verticalCenter: parent.verticalCenter
-                  }
+                    Text {
+                      textFormat: Text.PlainText
+                      text: Model.METRIC_ICONS[modelData]
+                      color: Model.METRIC_COLORS[modelData]
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.body
+                      width: Style.space(18)
+                      horizontalAlignment: Text.AlignHCenter
+                    }
 
-                  Item {
-                    width: Math.max(1, metricLabelRow.width - Style.space(152))
-                    anchors.verticalCenter: parent.verticalCenter
+                    Text {
+                      textFormat: Text.PlainText
+                      text: strings.t("metric." + modelData)
+                      color: Commons.Color.popups.text
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      width: Style.space(58)
+                    }
                   }
 
                   Text {
@@ -794,6 +786,7 @@ BarWidget {
                     font.pixelSize: Style.font.bodySmall
                     width: Style.space(52)
                     horizontalAlignment: Text.AlignRight
+                    anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                   }
                 }
