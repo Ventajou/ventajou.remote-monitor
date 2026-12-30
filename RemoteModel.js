@@ -53,9 +53,11 @@ function linuxScript() {
     // Memory: what is not available is in use.
     "mem=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf \"%d\", (t>0 ? 100*(1-a/t) : 0)}' /proc/meminfo 2>/dev/null)",
     "case \"$mem\" in ''|*[!0-9]*) mem=0;; esac",
-    // Disk: root filesystem.
+    // Disk: root filesystem, percentage plus used/total in bytes.
     "disk=$(df -P / 2>/dev/null | awk 'NR==2{gsub(/%/,\"\",$5); print $5+0}')",
     "case \"$disk\" in ''|*[!0-9]*) disk=0;; esac",
+    "diskUsed=$(df -P -k / 2>/dev/null | awk 'NR==2{print $3+0}'); diskUsed=$((diskUsed * 1024))",
+    "diskTotal=$(df -P -k / 2>/dev/null | awk 'NR==2{print $2+0}'); diskTotal=$((diskTotal * 1024))",
     // Temperature: sensors(1) first, then the kernel thermal/hwmon files.
     "temp=\"\"",
     "if command -v sensors >/dev/null 2>&1; then",
@@ -71,7 +73,7 @@ function linuxScript() {
     "  done",
     "fi",
     "case \"$temp\" in ''|*[!0-9.-]*) temp=na;; *) temp=$(printf '%.0f' \"$temp\" 2>/dev/null); [ -z \"$temp\" ] && temp=na;; esac",
-    "printf 'cpu=%s mem=%s disk=%s temp=%s\\n' \"$cpu\" \"$mem\" \"$disk\" \"$temp\""
+    "printf 'cpu=%s mem=%s disk=%s temp=%s diskUsed=%s diskTotal=%s\\n' \"$cpu\" \"$mem\" \"$disk\" \"$temp\" \"$diskUsed\" \"$diskTotal\""
   ]
   return lines.join("\n")
 }
@@ -88,13 +90,15 @@ function macScript() {
     "freePages=$(vm_stat 2>/dev/null | awk '/Pages free:/{print $3} /Pages inactive:/{print $3} /Pages speculative:/{print $3}' | awk '{s+=$1} END{print s+0}')",
     "mem=$(awk -v t=\"$total\" -v f=\"$freePages\" -v ps=\"$pagesize\" 'BEGIN{printf \"%d\", (t>0 && ps>0 ? 100*(1-(f*ps)/t) : 0)}')",
     "case \"$mem\" in ''|*[!0-9]*) mem=0;; esac",
-    // Disk: root filesystem.
+    // Disk: root filesystem, percentage plus used/total in bytes.
     "disk=$(df -k / 2>/dev/null | awk 'NR==2{gsub(/%/\"\",$5); print $5+0}')",
     "case \"$disk\" in ''|*[!0-9]*) disk=0;; esac",
+    "diskUsed=$(df -k / 2>/dev/null | awk 'NR==2{print $3+0}'); diskUsed=$((diskUsed * 1024))",
+    "diskTotal=$(df -k / 2>/dev/null | awk 'NR==2{print $2+0}'); diskTotal=$((diskTotal * 1024))",
     // macOS has no official temperature CLI; only osx-cpu-temp if installed.
     "temp=$(osx-cpu-temp 2>/dev/null)",
     "case \"$temp\" in ''|*[!0-9.-]*) temp=na;; *) temp=$(printf '%.0f' \"$temp\" 2>/dev/null); [ -z \"$temp\" ] && temp=na;; esac",
-    "printf 'cpu=%s mem=%s disk=%s temp=%s\\n' \"$cpu\" \"$mem\" \"$disk\" \"$temp\""
+    "printf 'cpu=%s mem=%s disk=%s temp=%s diskUsed=%s diskTotal=%s\\n' \"$cpu\" \"$mem\" \"$disk\" \"$temp\" \"$diskUsed\" \"$diskTotal\""
   ]
   return lines.join("\n")
 }
@@ -140,7 +144,26 @@ function parseOutput(text) {
     var t = parseInt(values.temp, 10)
     if (t >= 0 && t <= 120) temp = t
   }
-  return { cpu: cpu, mem: mem, disk: disk, temp: temp }
+  // Optional capacity figures, in bytes. Kept only when both are sane;
+  // older scripts (or a remote that cannot report them) simply omit them.
+  var diskUsed = null, diskTotal = null
+  if (/^[0-9]+$/.test(values.diskUsed || "") && /^[0-9]+$/.test(values.diskTotal || "")) {
+    var used = parseInt(values.diskUsed, 10), total = parseInt(values.diskTotal, 10)
+    if (total > 0 && used >= 0 && used <= total) { diskUsed = used; diskTotal = total }
+  }
+  return { cpu: cpu, mem: mem, disk: disk, temp: temp, diskUsed: diskUsed, diskTotal: diskTotal }
+}
+
+// Human capacity: 230GB, 1TB, 512MB, 4.2GB. Whole numbers at >= 10 units,
+// one decimal below that, trailing ".0" trimmed.
+function formatBytes(bytes) {
+  var n = Number(bytes)
+  if (!isFinite(n) || n < 0) return "?"
+  var units = ["B", "KB", "MB", "GB", "TB", "PB"]
+  var i = 0
+  while (i < units.length - 1 && n >= 1024) { n /= 1024; i++ }
+  var text = n >= 10 ? String(Math.round(n)) : (Math.round(n * 10) / 10).toFixed(1).replace(/\.0$/, "")
+  return text + units[i]
 }
 
 // ---------------------------------------------------------------------------

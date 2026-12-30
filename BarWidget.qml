@@ -61,6 +61,7 @@ BarWidget {
 
   function defaultState(nextPollAt) {
     return { online: false, cpu: null, mem: null, disk: null, temp: null,
+      diskUsed: null, diskTotal: null,
       hasTemp: false, lastOk: 0, nextPollAt: nextPollAt || 0, inFlight: false,
       lastErrorKey: "", consecutiveFails: 0 }
   }
@@ -192,7 +193,8 @@ BarWidget {
       var now = Date.now()
       root.recordSample(machine.id, now, values)
       root.setState(machine.id, { online: true, cpu: values.cpu, mem: values.mem,
-        disk: values.disk, temp: values.temp, hasTemp: values.temp !== null,
+        disk: values.disk, diskUsed: values.diskUsed, diskTotal: values.diskTotal,
+        temp: values.temp, hasTemp: values.temp !== null,
         lastOk: now, inFlight: false, nextPollAt: now + 30000, lastErrorKey: "",
         consecutiveFails: 0 })
     } else {
@@ -363,6 +365,18 @@ BarWidget {
     return Commons.I18n.formatNumber(value) + "%"
   }
 
+  // Panel value: disk gets its capacity, e.g. "230GB/1TB (23%)"; everything
+  // else falls back to the plain percentage / temperature.
+  function metricValueText(key, machine) {
+    var st = root.stateFor(machine)
+    if (key === "disk" && st.diskUsed !== null && st.diskUsed !== undefined
+        && st.diskTotal !== null && st.diskTotal !== undefined
+        && st.disk !== null && st.disk !== undefined)
+      return Model.formatBytes(st.diskUsed) + "/" + Model.formatBytes(st.diskTotal)
+        + " (" + Commons.I18n.formatNumber(st.disk) + "%)"
+    return root.formatValue(key, st[key])
+  }
+
   readonly property string tooltipText: {
     if (root.machines.length === 0) return strings.t("bar.noMachines")
     var lines = []
@@ -467,7 +481,8 @@ BarWidget {
     var now = Date.now()
     root.recordSample(cfg.id, now, values)
     root.setState(cfg.id, { online: true, cpu: values.cpu, mem: values.mem,
-      disk: values.disk, temp: values.temp, hasTemp: values.temp !== null,
+      disk: values.disk, diskUsed: values.diskUsed, diskTotal: values.diskTotal,
+      temp: values.temp, hasTemp: values.temp !== null,
       lastOk: now, inFlight: false, nextPollAt: now + 30000, lastErrorKey: "" })
   }
 
@@ -487,13 +502,13 @@ BarWidget {
       { id: "demo-2", name: "Laptop", ssh: "user@laptop.example.com", os: "mac" },
       { id: "demo-3", name: "Raspberry Pi", ssh: "user@raspberrypi.example.com", os: "linux" }
     ]
-    root.setState("demo-1", { online: true, cpu: 34, mem: 52, disk: 61, temp: 63, hasTemp: true, lastOk: now, nextPollAt: now + 30000 })
-    root.setState("demo-2", { online: true, cpu: 12, mem: 38, disk: 44, temp: null, hasTemp: false, lastOk: now, nextPollAt: now + 30000 })
+    root.setState("demo-1", { online: true, cpu: 34, mem: 52, disk: 23, diskUsed: 230 * 1024 * 1024 * 1024, diskTotal: 1024 * 1024 * 1024 * 1024, temp: 63, hasTemp: true, lastOk: now, nextPollAt: now + 30000 })
+    root.setState("demo-2", { online: true, cpu: 12, mem: 38, disk: 44, diskUsed: 220 * 1024 * 1024 * 1024, diskTotal: 500 * 1024 * 1024 * 1024, temp: null, hasTemp: false, lastOk: now, nextPollAt: now + 30000 })
     root.setState("demo-3", { online: false, nextPollAt: now + 300000 })
     var demo1 = [], demo2 = []
     for (var i = 60; i >= 0; i--) {
       var t = now - i * 30000
-      demo1.push({ t: t, cpu: Math.round(30 + 18 * Math.sin(i / 9)), mem: Math.round(50 + 6 * Math.sin(i / 17)), disk: 61, temp: Math.round(62 + 3 * Math.sin(i / 11)) })
+      demo1.push({ t: t, cpu: Math.round(30 + 18 * Math.sin(i / 9)), mem: Math.round(50 + 6 * Math.sin(i / 17)), disk: 23, temp: Math.round(62 + 3 * Math.sin(i / 11)) })
       demo2.push({ t: t, cpu: Math.round(12 + 8 * Math.sin(i / 7 + 1)), mem: Math.round(38 + 4 * Math.sin(i / 13)), disk: 44, temp: null })
     }
     root.rawHistory = { "demo-1": demo1, "demo-2": demo2 }
@@ -790,11 +805,10 @@ BarWidget {
 
                   Text {
                     textFormat: Text.PlainText
-                    text: root.formatValue(modelData, root.stateFor(machineCard.modelData)[modelData])
+                    text: root.metricValueText(modelData, machineCard.modelData)
                     color: root.valueColor(modelData, root.stateFor(machineCard.modelData)[modelData])
                     font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
-                    width: Style.space(52)
                     horizontalAlignment: Text.AlignRight
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
