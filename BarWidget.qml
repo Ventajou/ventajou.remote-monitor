@@ -29,6 +29,13 @@ BarWidget {
   readonly property bool opened: popupOpen
 
   property var machines: []
+  // Display order everywhere (bar and panel) is alphabetical by name;
+  // the stored array keeps insertion order.
+  readonly property var sortedMachines: {
+    var copy = root.machines.slice()
+    copy.sort(function (a, b) { return String(a.name).localeCompare(String(b.name)) })
+    return copy
+  }
   property string historyRange: "1h"
   property var stateById: ({})
   property var rawHistory: ({})
@@ -36,8 +43,6 @@ BarWidget {
   property var buckets1h: ({})
   property bool historyLoaded: false
 
-  property int draggingIndex: -1
-  property int dragOverIndex: -1
   property string confirmingRemoveId: ""
 
   property string newOs: "linux"
@@ -57,7 +62,7 @@ BarWidget {
   function defaultState(nextPollAt) {
     return { online: false, cpu: null, mem: null, disk: null, temp: null,
       hasTemp: false, lastOk: 0, nextPollAt: nextPollAt || 0, inFlight: false,
-      lastErrorKey: "" }
+      lastErrorKey: "", consecutiveFails: 0 }
   }
 
   function stateFor(machine) {
@@ -188,11 +193,16 @@ BarWidget {
       root.recordSample(machine.id, now, values)
       root.setState(machine.id, { online: true, cpu: values.cpu, mem: values.mem,
         disk: values.disk, temp: values.temp, hasTemp: values.temp !== null,
-        lastOk: now, inFlight: false, nextPollAt: now + 30000, lastErrorKey: "" })
+        lastOk: now, inFlight: false, nextPollAt: now + 30000, lastErrorKey: "",
+        consecutiveFails: 0 })
     } else {
+      // A lone transient failure (SSH timeout, DNS hiccup) should not blind
+      // the widget for five minutes: keep the 30 s cadence for the first two
+      // failures and only escalate to the 5-minute retry when it keeps failing.
+      var fails = (root.stateFor(machine).consecutiveFails || 0) + 1
       root.setState(machine.id, { online: false, cpu: null, mem: null, disk: null,
-        temp: null, inFlight: false, nextPollAt: Date.now() + 300000,
-        lastErrorKey: Model.describeError(code, stderr, values) })
+        temp: null, inFlight: false, nextPollAt: Date.now() + (fails <= 2 ? 30000 : 300000),
+        lastErrorKey: Model.describeError(code, stderr, values), consecutiveFails: fails })
     }
   }
 
@@ -328,10 +338,10 @@ BarWidget {
   }
 
   function rowHeightFor(machine) {
-    // Header row + SSH line + padding (~64), then 40px metric rows with
-    // 4px column spacing (~44 each). Undersizing this truncates the last
-    // metric, so keep the allowance generous.
-    return Style.space(64) + panelMetricKeys(machine).length * Style.space(44)
+    // Name header (~32) plus one block per metric: a label/value line and a
+    // full-width graph below it (~56 each). Undersizing this truncates the
+    // last metric, so keep the allowance generous.
+    return Style.space(32) + panelMetricKeys(machine).length * Style.space(56)
   }
 
   function listHeight() {
@@ -382,15 +392,6 @@ BarWidget {
   }
 
   // ------------------------------------------------------------- mutations
-
-  function moveMachine(from, to) {
-    if (from < 0 || to < 0 || from >= root.machines.length || to >= root.machines.length || from === to) return
-    var next = root.machines.slice()
-    var item = next.splice(from, 1)[0]
-    next.splice(to, 0, item)
-    root.machines = next
-    root.persistMachines(next)
-  }
 
   function removeMachine(id) {
     var next = root.machines.filter(function (m) { return m.id !== id })
@@ -534,7 +535,7 @@ BarWidget {
       spacing: Style.space(10)
 
       Repeater {
-        model: root.machines
+        model: root.sortedMachines
 
         Row {
           id: machineBar
@@ -609,7 +610,7 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Style.space(560))
+    contentWidth: popup.fittedContentWidth(Style.space(420))
     contentHeight: popup.fittedContentHeight(popupContent.implicitHeight, Style.space(860))
 
     Column {
@@ -618,11 +619,15 @@ BarWidget {
       width: parent.width
       spacing: Style.space(10)
 
+      // One row: title on the left, then the range selector and refresh
+      // pushed to the right by an explicit flexible spacer.
       Row {
+        id: headerRow
         width: parent.width
         spacing: Style.space(8)
 
         Text {
+          id: headerTitle
           textFormat: Text.PlainText
           text: strings.t("panel.title")
           color: Commons.Color.popups.text
@@ -632,30 +637,36 @@ BarWidget {
           anchors.verticalCenter: parent.verticalCenter
         }
 
-        Item { width: 1; anchors.verticalCenter: parent.verticalCenter }
+        Item {
+          width: Math.max(1, headerRow.width - headerTitle.implicitWidth
+            - rangeRow.implicitWidth - refreshBtn.implicitWidth - Style.space(24))
+          anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Row {
+          id: rangeRow
+          spacing: Style.space(4)
+          anchors.verticalCenter: parent.verticalCenter
+
+          Repeater {
+            model: Model.RANGES
+            delegate: Button {
+              required property string modelData
+              text: modelData
+              foreground: Commons.Color.popups.text
+              selected: root.historyRange === modelData
+              onClicked: root.setHistoryRange(modelData)
+            }
+          }
+        }
 
         Button {
+          id: refreshBtn
           iconText: Model.ICON_REFRESH
           foreground: Commons.Color.popups.text
           tooltipText: strings.t("panel.refresh")
           anchors.verticalCenter: parent.verticalCenter
           onClicked: root.refreshAll()
-        }
-      }
-
-      Row {
-        width: parent.width
-        spacing: Style.space(4)
-
-        Repeater {
-          model: Model.RANGES
-          delegate: Button {
-            required property string modelData
-            text: modelData
-            foreground: Commons.Color.popups.text
-            selected: root.historyRange === modelData
-            onClicked: root.setHistoryRange(modelData)
-          }
         }
       }
 
@@ -674,7 +685,7 @@ BarWidget {
         id: machineList
         width: parent.width
         height: root.listHeight()
-        model: root.machines
+        model: root.sortedMachines
         clip: true
         visible: root.machines.length > 0
         ScrollBar.vertical: ScrollBar {}
@@ -682,86 +693,25 @@ BarWidget {
         delegate: Item {
           id: machineDelegate
           required property var modelData
-          required property int index
           width: machineList.width
           height: root.rowHeightFor(modelData)
-          opacity: root.draggingIndex === index ? 0.55 : 1.0
-
-          property real dragStartY: 0
-
-          function dragTargetFor(y) {
-            var target = index + Math.round((y - dragStartY) / root.rowHeightFor(modelData))
-            return Math.max(0, Math.min(root.machines.length - 1, target))
-          }
-
-          Rectangle {
-            anchors.fill: parent
-            radius: Style.cornerRadius
-            color: root.draggingIndex === index
-              ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.08)
-              : "transparent"
-          }
-
-          Rectangle {
-            visible: root.draggingIndex >= 0 && root.dragOverIndex === index && root.dragOverIndex !== root.draggingIndex
-            anchors.left: parent.left
-            anchors.right: parent.right
-            height: 2
-            y: root.dragOverIndex < root.draggingIndex ? 0 : parent.height - 2
-            color: Commons.Color.accent
-          }
-
-          // The whole row drags, not just a grip: the remove Button is a
-          // later sibling, so it still receives its own presses.
-          MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.LeftButton
-            cursorShape: Qt.OpenHandCursor
-            onPressed: function (mouse) {
-              root.draggingIndex = index
-              root.dragOverIndex = index
-              machineDelegate.dragStartY = mouse.y
-            }
-            onPositionChanged: function (mouse) {
-              if (root.draggingIndex === index)
-                root.dragOverIndex = machineDelegate.dragTargetFor(mouse.y)
-            }
-            onReleased: function (mouse) {
-              if (root.draggingIndex === index) {
-                var target = machineDelegate.dragTargetFor(mouse.y)
-                if (target !== index) root.moveMachine(index, target)
-              }
-              root.draggingIndex = -1
-              root.dragOverIndex = -1
-            }
-          }
-
-          Text {
-            textFormat: Text.PlainText
-            text: Model.ICON_DRAG
-            color: Qt.darker(Commons.Color.popups.text, 1.5)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-            anchors.left: parent.left
-            anchors.leftMargin: Style.space(3)
-            anchors.top: parent.top
-            anchors.topMargin: Style.space(4)
-          }
 
           Column {
             anchors.left: parent.left
-            anchors.leftMargin: Style.space(22)
             anchors.right: parent.right
-            anchors.rightMargin: Style.space(4)
             anchors.top: parent.top
+            anchors.rightMargin: Style.space(4)
             anchors.topMargin: Style.space(2)
-            spacing: Style.space(4)
+            spacing: Style.space(6)
 
+            // [name] ............ [x]
             Row {
+              id: nameRow
               width: parent.width
               spacing: Style.space(8)
 
               Text {
+                id: nameText
                 textFormat: Text.PlainText
                 text: modelData.name
                 color: Commons.Color.popups.text
@@ -769,33 +719,17 @@ BarWidget {
                 font.pixelSize: Style.font.body
                 font.bold: true
                 elide: Text.ElideRight
-                width: Math.min(implicitWidth, parent.width - Style.space(180))
+                width: Math.min(implicitWidth, nameRow.width - Style.space(48))
                 anchors.verticalCenter: parent.verticalCenter
               }
 
-              Text {
-                textFormat: Text.PlainText
-                text: root.stateFor(modelData).online ? strings.t("status.online") : strings.t("status.unreachable")
-                color: root.stateFor(modelData).online ? Commons.Color.popups.text : Commons.Color.urgent
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-                anchors.verticalCenter: parent.verticalCenter
-              }
-
-              Item { width: 1; anchors.verticalCenter: parent.verticalCenter }
-
-              Text {
-                textFormat: Text.PlainText
-                text: root.stateFor(modelData).lastOk > 0
-                  ? strings.t("panel.lastUpdated").arg(new Date(root.stateFor(modelData).lastOk).toLocaleTimeString(Qt.locale(Commons.I18n.formatLocale), "HH:mm"))
-                  : ""
-                color: Qt.darker(Commons.Color.popups.text, 1.4)
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
+              Item {
+                width: Math.max(1, nameRow.width - nameText.width - removeBtn.implicitWidth - Style.space(16))
                 anchors.verticalCenter: parent.verticalCenter
               }
 
               Button {
+                id: removeBtn
                 text: root.confirmingRemoveId === modelData.id ? strings.t("row.confirmRemove") : Model.ICON_CLOSE
                 foreground: root.confirmingRemoveId === modelData.id ? Commons.Color.urgent : Commons.Color.popups.text
                 tooltipText: strings.t("row.remove")
@@ -811,141 +745,114 @@ BarWidget {
               }
             }
 
-            Text {
-              textFormat: Text.PlainText
-              text: modelData.ssh
-              color: Qt.darker(Commons.Color.popups.text, 1.5)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              elide: Text.ElideRight
-              width: parent.width
-            }
-
             Repeater {
               model: root.panelMetricKeys(modelData)
 
-              Row {
-                id: metricRow
+              Column {
+                id: metricBlock
                 required property string modelData
                 width: parent.width
-                height: Style.space(40)
-                spacing: Style.space(8)
+                spacing: Style.space(4)
 
-                Text {
-                  textFormat: Text.PlainText
-                  text: Model.METRIC_ICONS[modelData]
-                  color: Model.METRIC_COLORS[modelData]
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.body
-                  width: Style.space(18)
-                  horizontalAlignment: Text.AlignHCenter
-                  anchors.verticalCenter: parent.verticalCenter
-                }
+                // [icon] [label] ............ [value]
+                Row {
+                  id: metricLabelRow
+                  width: parent.width
+                  spacing: Style.space(8)
 
-                Text {
-                  textFormat: Text.PlainText
-                  text: strings.t("metric." + modelData)
-                  color: Commons.Color.popups.text
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                  width: Style.space(58)
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-
-                // Icon 18 + label 58 + value 52 + 3 gaps of 8 = 152; the
-                // chart column must subtract exactly that or it overlaps
-                // the value text on the right.
-                Column {
-                  width: metricRow.width - Style.space(152)
-                  spacing: Style.space(3)
-                  anchors.verticalCenter: parent.verticalCenter
-
-                  Rectangle {
-                    width: parent.width
-                    height: Style.space(6)
-                    radius: 3
-                    color: {
-                      var c = Qt.color(Model.METRIC_COLORS[modelData])
-                      return Qt.rgba(c.r, c.g, c.b, 0.18)
-                    }
-                    Rectangle {
-                      anchors.left: parent.left
-                      anchors.top: parent.top
-                      anchors.bottom: parent.bottom
-                      width: parent.width * (root.stateFor(machineDelegate.modelData)[modelData] === null
-                        || root.stateFor(machineDelegate.modelData)[modelData] === undefined
-                        ? 0 : Model.clampPercent(root.stateFor(machineDelegate.modelData)[modelData]) / 100)
-                      radius: 3
-                      color: Model.METRIC_COLORS[modelData]
-                    }
+                  Text {
+                    textFormat: Text.PlainText
+                    text: Model.METRIC_ICONS[modelData]
+                    color: Model.METRIC_COLORS[modelData]
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    width: Style.space(18)
+                    horizontalAlignment: Text.AlignHCenter
+                    anchors.verticalCenter: parent.verticalCenter
                   }
 
-                  Canvas {
-                    id: graph
-                    property var points: root.seriesFor(machineDelegate.modelData)
-                    property string metricKey: modelData
-                    property color metricColor: Model.METRIC_COLORS[modelData]
-                    width: parent.width
-                    height: Style.space(28)
-                    onPointsChanged: requestPaint()
-                    onWidthChanged: requestPaint()
-                    onHeightChanged: requestPaint()
-                    Component.onCompleted: requestPaint()
+                  Text {
+                    textFormat: Text.PlainText
+                    text: strings.t("metric." + modelData)
+                    color: Commons.Color.popups.text
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    width: Style.space(58)
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
 
-                    // Draw one unbroken run of points: translucent fill
-                    // under the polyline, then the line itself.
-                    function drawRun(ctx, run) {
-                      if (run.length < 2) return
-                      function px(i) { return (i / Math.max(1, points.length - 1)) * (width - 4) + 2 }
-                      function py(v) { return height - 2 - (Model.clampPercent(v) / 100) * (height - 4) }
-                      ctx.beginPath()
-                      for (var s = 0; s < run.length; s++) {
-                        if (s === 0) ctx.moveTo(px(run[s].i), py(run[s].v))
-                        else ctx.lineTo(px(run[s].i), py(run[s].v))
-                      }
-                      ctx.lineTo(px(run[run.length - 1].i), height)
-                      ctx.lineTo(px(run[0].i), height)
-                      ctx.closePath()
-                      ctx.fillStyle = Qt.rgba(metricColor.r, metricColor.g, metricColor.b, 0.15)
-                      ctx.fill()
-                      ctx.beginPath()
-                      for (var t = 0; t < run.length; t++) {
-                        if (t === 0) ctx.moveTo(px(run[t].i), py(run[t].v))
-                        else ctx.lineTo(px(run[t].i), py(run[t].v))
-                      }
-                      ctx.strokeStyle = metricColor
-                      ctx.lineWidth = 1.5
-                      ctx.lineJoin = "round"
-                      ctx.lineCap = "round"
-                      ctx.stroke()
-                    }
+                  Item {
+                    width: Math.max(1, metricLabelRow.width - Style.space(152))
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
 
-                    onPaint: {
-                      var ctx = getContext("2d")
-                      ctx.clearRect(0, 0, width, height)
-                      if (!points || points.length < 2) return
-                      var run = []
-                      for (var i = 0; i <= points.length; i++) {
-                        var v = i < points.length ? points[i][metricKey] : null
-                        if (v === null || v === undefined) {
-                          if (run.length) { drawRun(ctx, run); run = [] }
-                        } else {
-                          run.push({ i: i, v: v })
-                        }
-                      }
-                    }
+                  Text {
+                    textFormat: Text.PlainText
+                    text: root.formatValue(modelData, root.stateFor(machineDelegate.modelData)[modelData])
+                    color: root.valueColor(modelData, root.stateFor(machineDelegate.modelData)[modelData])
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    width: Style.space(52)
+                    horizontalAlignment: Text.AlignRight
+                    anchors.verticalCenter: parent.verticalCenter
                   }
                 }
 
-                Text {
-                  textFormat: Text.PlainText
-                  text: root.formatValue(modelData, root.stateFor(machineDelegate.modelData)[modelData])
-                  color: root.valueColor(modelData, root.stateFor(machineDelegate.modelData)[modelData])
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                  width: Style.space(52)
-                  horizontalAlignment: Text.AlignRight
-                  anchors.verticalCenter: parent.verticalCenter
+                // Full-width graph under the label/value line.
+                Canvas {
+                  id: graph
+                  property var points: root.seriesFor(machineDelegate.modelData)
+                  property string metricKey: modelData
+                  property color metricColor: Model.METRIC_COLORS[modelData]
+                  width: parent.width
+                  height: Style.space(28)
+                  onPointsChanged: requestPaint()
+                  onWidthChanged: requestPaint()
+                  onHeightChanged: requestPaint()
+                  Component.onCompleted: requestPaint()
+
+                  // Draw one unbroken run of points: translucent fill
+                  // under the polyline, then the line itself.
+                  function drawRun(ctx, run) {
+                    if (run.length < 2) return
+                    function px(i) { return (i / Math.max(1, points.length - 1)) * (width - 4) + 2 }
+                    function py(v) { return height - 2 - (Model.clampPercent(v) / 100) * (height - 4) }
+                    ctx.beginPath()
+                    for (var s = 0; s < run.length; s++) {
+                      if (s === 0) ctx.moveTo(px(run[s].i), py(run[s].v))
+                      else ctx.lineTo(px(run[s].i), py(run[s].v))
+                    }
+                    ctx.lineTo(px(run[run.length - 1].i), height)
+                    ctx.lineTo(px(run[0].i), height)
+                    ctx.closePath()
+                    ctx.fillStyle = Qt.rgba(metricColor.r, metricColor.g, metricColor.b, 0.15)
+                    ctx.fill()
+                    ctx.beginPath()
+                    for (var t = 0; t < run.length; t++) {
+                      if (t === 0) ctx.moveTo(px(run[t].i), py(run[t].v))
+                      else ctx.lineTo(px(run[t].i), py(run[t].v))
+                    }
+                    ctx.strokeStyle = metricColor
+                    ctx.lineWidth = 1.5
+                    ctx.lineJoin = "round"
+                    ctx.lineCap = "round"
+                    ctx.stroke()
+                  }
+
+                  onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    if (!points || points.length < 2) return
+                    var run = []
+                    for (var i = 0; i <= points.length; i++) {
+                      var v = i < points.length ? points[i][metricKey] : null
+                      if (v === null || v === undefined) {
+                        if (run.length) { drawRun(ctx, run); run = [] }
+                      } else {
+                        run.push({ i: i, v: v })
+                      }
+                    }
+                  }
                 }
               }
             }
